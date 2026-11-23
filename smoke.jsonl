@@ -1,0 +1,6 @@
+{"id":"smoke-01","question":"A rectangle has perimeter 34 and length 11. What is its area?","answer":"66","source":"handwritten_protocol_fixture"}
+{"id":"smoke-02","question":"A tank is 3/8 full. After adding 15 liters, it is 3/4 full. What is its capacity in liters?","answer":"40","source":"handwritten_protocol_fixture"}
+{"id":"smoke-03","question":"Solve 3 * (2 * x - 5) = 27. Give the value of x.","answer":"7","source":"handwritten_protocol_fixture"}
+{"id":"smoke-04","question":"A fair six-sided die is rolled twice. What is the probability that the sum is 7? Give a fraction.","answer":"1/6","source":"handwritten_protocol_fixture"}
+{"id":"smoke-05","question":"A price increases by 20 percent and then decreases by 20 percent. If it started at 50, what is the final price?","answer":"48","source":"handwritten_protocol_fixture"}
+{"id":"smoke-06","question":"What is -3/4 plus 1/6? Give a fraction.","answer":"-7/12","source":"handwritten_protocol_fixture"}
