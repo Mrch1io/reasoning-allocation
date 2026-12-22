@@ -52,19 +52,24 @@ python experiments/continuation/analyze.py runs/continuation.csv
 
 ## Does the same prefix win again?
 
-After two continuations per prefix, A and B were tied on 404 of 480 problems.
-I took the other 76 and tried eight new seeds, using the same seed for A and B
-in each round.
+With only two tries per prefix, one side could easily get lucky. A and B
+tied on 404 of the 480 problems. I took the other 76 and tried eight new
+seeds, using the same seed for A and B in each round.
 
-The original winner won again on 44 problems. The other prefix won on 16,
-and the remaining 16 were ties. It got 370/608 answers right, compared with
-280/608 for the other prefix. Swapping sides by problem, with all eight
-draws kept together, gave a one-sided exact p-value of 0.000046.
+I also ran a control. I kept the A/B labels but dropped both prefixes and
+started from the question alone, with eight independent draws per side.
 
-When I dropped both prefixes and restarted from the question with independent
-seeds, both sides scored 176/608. Of course, I already knew the answers when
-I picked these 76 pairs. I still don't know how to pick the better prefix
-without them.
+| 76 problems × 8 draws per side | Initial winner | Other side | Gap |
+| --- | ---: | ---: | ---: |
+| Continue from 256 tokens | 370/608 | 280/608 | +14.80 pp |
+| Restart from the question | 176/608 | 176/608 | 0.00 pp |
+
+The original winner won again on 44 problems, lost on 16 and tied on 16.
+For the permutation test I swapped the two sides of a problem together
+across all eight draws (one-sided exact p = 0.000046).
+
+I used the answer key to pick those 76 pairs and label the winners.
+The 14.80-point gap only describes those pairs.
 
 ![Difference in correct answers per problem for continuations and restarts](experiments/continuation/paired.png)
 
@@ -86,6 +91,70 @@ checks their token IDs before sampling.
 # run.py calls /flush_cache on localhost:30000
 uv run --with pyarrow==21.0.0 --with jinja2 python -m experiments.continuation.run --paired runs/paired.csv
 python -m experiments.continuation.paired runs/paired.csv
+```
+
+</details>
+
+## Which prefix gets another 512 tokens?
+
+On [train-algebra-1348](experiments/continuation/results.csv#L726-L727),
+A got the answer right at 256 tokens and B got it wrong. All four
+continuations were correct. So if I could only continue one prefix, I'd
+pick B. A already had the answer.
+
+I went back to all 480 development problems. For each prefix, I averaged
+the two continuation scores and subtracted the score at 256 tokens. Could
+I tell which prefix would gain more just from how much it repeated itself?
+
+I split the problems into five folds, keeping each pair together. I used
+ridge regression with seven repetition features from the first 256 tokens.
+Each prediction came from a fit on the other four folds.
+
+I gave one prefix up to 512 more tokens and took the immediate answer
+from the other. Both answers counted. I averaged the two recorded draws
+for the continued prefix and both possible assignments for the coin flip.
+
+| Which prefix to continue | Correct after continuing | Correct at 256 | Total out of 960 |
+| --- | ---: | ---: | ---: |
+| Flip a coin | 257.5 | 136 | 393.5 |
+| Less likely to be right at 256 | 259 | 132 | 391 |
+| More likely to be right after continuing | 263 | 135 | 398 |
+| Larger predicted gain | 264 | 135 | 399 |
+
+The model [picked B](experiments/continuation/predictions.csv#L21) on that
+algebra problem. Across all 480 problems, predicting gain beat a coin flip
+by 5.5 correct answers (+0.57 percentage points). It did better in three
+folds and worse in two. Predicting continuation accuracy alone came within
+one answer.
+
+```bash
+python -m experiments.continuation.ridge
+```
+
+<details>
+<summary>Features and predictions</summary>
+
+[features.csv](experiments/continuation/features.csv) stores A minus B for
+each feature. I counted repeated 1- through 4-grams, how often the last 64
+tokens appeared in the first 192, repetition within those last 64 tokens,
+and the longest run of a single token.
+
+[ridge.py](experiments/continuation/ridge.py) scales each column by its
+training-fold RMS and fits without an intercept (λ = 0.1). In
+[predictions.csv](experiments/continuation/predictions.csv), a positive
+score favors continuing A. A zero gets the coin-flip average.
+
+```bash
+python -m experiments.continuation.ridge --output runs/predictions.csv
+```
+
+To rebuild the features, [features.py](experiments/continuation/features.py)
+checks the sampled token IDs against the original run before writing the CSV.
+
+```bash
+# Uses the SGLang server above and calls /flush_cache
+uv run --with pyarrow==21.0.0 --with jinja2 python -m experiments.continuation.features runs/features.csv
+python -m experiments.continuation.ridge --features runs/features.csv
 ```
 
 </details>
