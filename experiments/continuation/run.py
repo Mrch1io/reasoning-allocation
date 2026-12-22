@@ -1,4 +1,4 @@
-"""Sample two continuations per prefix with Qwen3-8B."""
+"""Sample Qwen3-8B continuations or repeat the comparison on the selected pairs."""
 
 import argparse
 import csv
@@ -6,8 +6,10 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from functools import partial
 from itertools import batched
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -15,6 +17,7 @@ from urllib.request import Request, urlopen
 import pilot
 from scripts.build_dev_set import parse_rational
 from .analyze import COLUMNS, RESULTS, read_scores
+from .paired import DRAWS, PAIRED_COLUMNS, selected
 
 MODEL = "Qwen/Qwen3-8B"
 REVISION = "b968826d9c46dd6066d109eabc6255188de91218"
@@ -103,11 +106,19 @@ def flush():
         raise RuntimeError("SGLang could not clear its cache")
 
 
-def batch(phase, rep, inputs, limit, sample=False):
+def seed(stage, pid, side, phase, rep):
+    if stage == "negative":
+        return pilot.seed_for(2026121603, stage, pid, side, phase, rep)
+    if stage == "validation" and phase == "reason":
+        side = "paired"
+    return pilot.seed_for(SEED, stage, pid, side, phase, rep)
+
+
+def batch(phase, rep, inputs, limit, sample=False, *, stage="screen"):
     if not inputs:
         return {}
     params = [
-        dict(max_new_tokens=limit, sampling_seed=pilot.seed_for(SEED, "screen", pid, side, phase, rep),
+        dict(max_new_tokens=limit, sampling_seed=seed(stage, pid, side, phase, rep),
              temperature=0.6 if sample else 0.0, top_p=0.95, top_k=20, min_p=0,
              stop_token_ids=[STOP] if sample else [], ignore_eos=False, no_stop_trim=True,
              skip_special_tokens=False)
@@ -128,7 +139,7 @@ def batch(phase, rep, inputs, limit, sample=False):
         cached = meta["cached_tokens"]
         if not 0 <= cached < len(tokens) or (sample and cached != len(tokens) - 1):
             raise ValueError(f"Unexpected cache hit for {key} in {phase}")
-        if phase == "reason_answer":
+        if phase.endswith("_answer"):
             cue = CUE if tokens[-len(CUE):] == CUE else SHORT
             if cached < len(tokens) - len(cue):
                 raise ValueError(f"Uncached reasoning tokens for {key}")
@@ -136,33 +147,37 @@ def batch(phase, rep, inputs, limit, sample=False):
     return outputs
 
 
-def keys(ids, rep):
+def keys(ids, rep, stage="screen"):
     for pid in ids:
-        start = pilot.seed_for(SEED, "order", "screen", pid) & 1
-        for side in ("AB" if start == rep else "BA"):
+        start = pilot.seed_for(SEED, "order", stage, pid) & 1
+        for side in ("AB" if start == rep % 2 else "BA"):
             yield pid, side
 
 
-def continue_once(tok, states, rep):
-    # Rebuild the cache from the same tokens for both draws. The answer never enters the prefix.
+def draw(tok, states, rep, send, *, restart=False):
+    # Rebuild the cache from the same tokens for every draw. The answer never enters the prefix.
     flush()
-    batch("warm", rep, {key: ids + CUE for key, ids in states.items()}, 1)
-    tails = batch("reason", rep, states, 512, sample=True)
+    if restart:
+        send("prime", rep, {(pid, "-"): ids for (pid, _), ids in states.items()}, 1)
+    else:
+        send("warm", rep, {key: ids + CUE for key, ids in states.items()}, 1)
+    phase = "restart" if restart else "reason"
+    tails = send(phase, rep, states, 512, sample=True)
     prompts = {}
     for key, tail in tails.items():
         if tail[-1] not in EOS:
             prompts[key] = states[key] + tail + (SHORT if tail[-1] == STOP else CUE)
-    answers = batch("reason_answer", rep, prompts, 64)
+    answers = send(phase + "_answer", rep, prompts, 64)
 
     for key, tail in tails.items():
         if key in answers:
             text = "FINAL:" + tok.decode(answers[key], skip_special_tokens=True)
         else:
-            text = tok.decode(states[key][-256:] + tail, skip_special_tokens=True)
+            text = tok.decode(tail if restart else states[key][-256:] + tail, skip_special_tokens=True)
         yield key, pilot.extract_answer(text)
 
 
-def sample_block(tok, questions):
+def sample_prefixes(tok, questions):
     prompts = {pid: prompt(tok, text) for pid, text, _ in questions}
     flush()
     batch("prime", 0, {(pid, "-"): ids for pid, ids in prompts.items()}, 1)
@@ -172,39 +187,86 @@ def sample_block(tok, questions):
         a, b = (prefixes[pid, side] for side in "AB")
         if a == b or any(len(x) != 256 or x[-1] in EOS + (STOP,) for x in (a, b)):
             raise ValueError(f"Expected two distinct, unfinished prefixes for {pid}")
-    states = {key: inputs[key] + ids for key, ids in prefixes.items()}
+    return {key: inputs[key] + ids for key, ids in prefixes.items()}
 
+
+def sample_block(tok, questions):
+    states = sample_prefixes(tok, questions)
+    ids = [pid for pid, _, _ in questions]
     flush()
     now = batch("now", 0, {key: ids + CUE for key, ids in states.items()}, 64)
     answers = [{key: pilot.extract_answer("FINAL:" + tok.decode(ids, skip_special_tokens=True))
                 for key, ids in now.items()}]
     for rep in range(2):
-        ordered = {key: states[key] for key in keys(prompts, rep)}
-        answers.append(dict(continue_once(tok, ordered, rep)))
+        ordered = {key: states[key] for key in keys(ids, rep)}
+        answers.append(dict(draw(tok, ordered, rep, batch)))
 
     for pid, _, target in questions:
         gold = pilot.number(target)
         for side in "AB":
-            yield pid, side, *(int(draw[pid, side] == gold) for draw in answers)
+            yield pid, side, *(int(result[pid, side] == gold) for result in answers)
+
+
+def paired_prefixes(tok, items, order):
+    # Rebuild each prefix with the same neighbors in the batch.
+    wanted = set(order)
+    states = {}
+    for block in batched(items, 8):
+        if any(pid in wanted for pid, _, _ in block):
+            for key, ids in sample_prefixes(tok, block).items():
+                if key[0] in wanted:
+                    states[key] = ids
+    inputs = [states[pid, side] for pid in order for side in "AB"]
+    digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    if digest != "b54f52e1cfdd7bda2ef6b5fda071d4eb8ff728fa8ab39b37415c05d00a7bec95":
+        raise ValueError("Selected prefixes differ from the original run")
+    return states
+
+
+def repeat_pairs(tok, items):
+    winners = selected(read_scores(RESULTS))
+    order = list(winners)
+    random.Random(SEED + 1).shuffle(order)
+    states = paired_prefixes(tok, items, order)
+    gold = {pid: pilot.number(target) for pid, _, target in items if pid in winners}
+    counts = Counter()
+    for stage in ("validation", "negative"):
+        restart = stage == "negative"
+        send = partial(batch, stage=stage)
+        for group in batched(order, 8):
+            prompts = {pid: states[pid, "A"][:-256] for pid in group} if restart else {}
+            for rep in range(DRAWS):
+                ordered = {k: prompts[k[0]] if restart else states[k]
+                           for k in keys(group, rep, "validation")}
+                for (pid, side), answer in draw(tok, ordered, rep, send, restart=restart):
+                    counts[stage, pid, side] += int(answer == gold[pid])
+
+    for pid in winners:
+        yield pid, *(counts[stage, pid, side] for stage in ("validation", "negative") for side in "AB")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New CSV file, e.g. runs/continuation.csv")
-    output = parser.parse_args().output
+    parser.add_argument("--paired", action="store_true", help="Retest pairs selected from results.csv")
+    args = parser.parse_args()
+    output = args.output
     if output.exists():
         parser.error(f"{output} already exists")
     tok = tokenizer()
     items = problems()
-    scores = []
-    for block in batched(items, 8):
-        scores.extend(sample_block(tok, block))
-        print(f"{len(scores)} of {2 * len(items)} prefixes scored", flush=True)
+    if args.paired:
+        scores = list(repeat_pairs(tok, items))
+    else:
+        scores = []
+        for block in batched(items, 8):
+            scores.extend(sample_block(tok, block))
+            print(f"{len(scores)} of {2 * len(items)} prefixes scored", flush=True)
 
     output.parent.mkdir(exist_ok=True, parents=True)
     with output.open("x", encoding="utf-8", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(COLUMNS)
+        writer.writerow(PAIRED_COLUMNS if args.paired else COLUMNS)
         writer.writerows(scores)
 
 

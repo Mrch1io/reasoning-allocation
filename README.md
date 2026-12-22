@@ -50,6 +50,46 @@ python experiments/continuation/analyze.py runs/continuation.csv
 
 </details>
 
+## Does the same prefix win again?
+
+After two continuations per prefix, A and B were tied on 404 of 480 problems.
+I took the other 76 and tried eight new seeds, using the same seed for A and B
+in each round.
+
+The original winner won again on 44 problems. The other prefix won on 16,
+and the remaining 16 were ties. It got 370/608 answers right, compared with
+280/608 for the other prefix. Swapping sides by problem, with all eight
+draws kept together, gave a one-sided exact p-value of 0.000046.
+
+When I dropped both prefixes and restarted from the question with independent
+seeds, both sides scored 176/608. Of course, I already knew the answers when
+I picked these 76 pairs. I still don't know how to pick the better prefix
+without them.
+
+![Difference in correct answers per problem for continuations and restarts](experiments/continuation/paired.png)
+
+[paired.csv](experiments/continuation/paired.csv) gives the counts out of
+eight for A and B. The script gets the initial ranking from `results.csv`.
+
+```bash
+python -m experiments.continuation.paired
+uv run --with matplotlib python -m experiments.continuation.paired --plot paired.png
+```
+
+<details>
+<summary>Repeat the sampling with the SGLang server above</summary>
+
+The script rebuilds the selected prefixes in their original batches and
+checks their token IDs before sampling.
+
+```bash
+# run.py calls /flush_cache on localhost:30000
+uv run --with pyarrow==21.0.0 --with jinja2 python -m experiments.continuation.run --paired runs/paired.csv
+python -m experiments.continuation.paired runs/paired.csv
+```
+
+</details>
+
 ## Earlier pilot
 
 [pilot.py](pilot.py) compares answering immediately, continuing and starting
