@@ -102,17 +102,21 @@ A got the answer right at 256 tokens and B got it wrong. All four
 continuations were correct. So if I could only continue one prefix, I'd
 pick B. A already had the answer.
 
-I went back to all 480 development problems. For each prefix, I averaged
-the two continuation scores and subtracted the score at 256 tokens. Could
-I tell which prefix would gain more just from how much it repeated itself?
+Could I have picked B without seeing either answer? I tried using just
+the first 256 tokens of each prefix, looking at how often the model
+repeated itself.
 
-I split the problems into five folds, keeping each pair together. I used
-ridge regression with seven repetition features from the first 256 tokens.
-Each prediction came from a fit on the other four folds.
+For each of the 480 development problems, I measured the gain from
+continuing each prefix as the average of its two continuation scores
+minus its immediate score. A ridge regression with seven repetition
+features predicted the difference in gain between A and B. I used
+five-fold cross-validation, keeping both prefixes of each problem in
+the same fold.
 
-I gave one prefix up to 512 more tokens and took the immediate answer
-from the other. Both answers counted. I averaged the two recorded draws
-for the continued prefix and both possible assignments for the coin flip.
+Only one prefix got up to 512 more tokens. The other had to answer
+immediately. Both answers counted, with the continuation score averaged
+over the two draws. For the random baseline, I averaged the scores from
+both possible assignments.
 
 | Which prefix to continue | Correct after continuing | Correct at 256 | Total out of 960 |
 | --- | ---: | ---: | ---: |
